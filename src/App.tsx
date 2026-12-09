@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountView } from './components/AccountView';
-import { AdminPage } from './components/AdminPage';
 import { AnalysisView } from './components/AnalysisView';
 import { AnalyzeSyncButton } from './components/AnalyzeSyncButton';
 import { AuthPage } from './components/AuthPage';
@@ -16,7 +15,6 @@ import { ResultsAndPrediction } from './components/ResultsAndPrediction';
 import { SettingsModal } from './components/SettingsModal';
 import { TopSegmentedTabs } from './components/TopSegmentedTabs';
 import {
-  AuthUser,
   GameMode,
   MainTab,
   PredictionOutput,
@@ -53,11 +51,6 @@ function loadStored<T>(key: string, fallback: () => T): T {
   }
 }
 
-function isAdminPath(pathname: string): boolean {
-  const clean = pathname.replace(/\/+$/, '');
-  return clean === '/admin' || clean.endsWith('/admin');
-}
-
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
@@ -65,10 +58,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export default function App() {
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [bannedBanner, setBannedBanner] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [mode, setMode] = useState<GameMode>('1m');
@@ -100,20 +90,6 @@ export default function App() {
     m1: getCurrentPeriodInfo('1m').secondsRemaining,
     m30: getCurrentPeriodInfo('30s').secondsRemaining,
   }));
-
-  // Listen to browser navigation (e.g. /admin)
-  useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname);
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-
-  const navigateTo = useCallback((nextPath: string) => {
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
-      setPathname(nextPath);
-    }
-  }, []);
 
   // Anti-copy / anti-select / anti-contextmenu protection across the website
   useEffect(() => {
@@ -181,55 +157,6 @@ export default function App() {
     }
   }, [rounds30s]);
 
-  const recordUserActivity = useCallback(
-    async (action: string, detail: string, incrementSync = true) => {
-      if (!authToken) return;
-      try {
-        const res = await fetch('/api/activity', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({ action, detail, incrementSync }),
-        });
-        if (res.status === 403) {
-          setAuthToken(null);
-          setAuthUser(null);
-          setBannedBanner('Your account has been banned by the administrator.');
-          return;
-        }
-        if (res.ok) {
-          const data = (await res.json()) as { user?: AuthUser };
-          if (data.user) setAuthUser(data.user);
-        }
-      } catch {
-        // Ignore transient network errors during activity logging
-      }
-    },
-    [authToken]
-  );
-
-  // Periodically check account ban status while authenticated
-  useEffect(() => {
-    if (!authToken || isAdminPath(pathname)) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const res = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
-        if (res.status === 403) {
-          setAuthToken(null);
-          setAuthUser(null);
-          setBannedBanner('Your account has been banned by the administrator.');
-        }
-      } catch {
-        // Ignore transient errors
-      }
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [authToken, pathname]);
-
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -259,20 +186,8 @@ export default function App() {
 
       playSyncChime(settings.soundEnabled);
       setIsSyncing(false);
-
-      void recordUserActivity(
-        'Prediction Sync',
-        `${mode === '1m' ? '1 Min' : '30 Sec'} · Predicted ${nextPredOutput.color} ${nextPredOutput.size} (${nextPredOutput.number})`
-      );
     }, 380);
-  }, [
-    isSyncing,
-    mode,
-    predictionsByMode,
-    recordUserActivity,
-    settings.colorRule,
-    settings.soundEnabled,
-  ]);
+  }, [isSyncing, mode, predictionsByMode, settings.colorRule, settings.soundEnabled]);
 
   // Live countdown ticker & optional auto-sync
   const prevSecRef = useRef<{ m1: number; m30: number }>({
@@ -281,7 +196,7 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (!settings.liveMode || !authToken || isAdminPath(pathname)) return;
+    if (!settings.liveMode || !authToken) return;
     const interval = window.setInterval(() => {
       const nextM1 = getCurrentPeriodInfo('1m').secondsRemaining;
       const nextM30 = getCurrentPeriodInfo('30s').secondsRemaining;
@@ -297,7 +212,7 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [settings.liveMode, settings.autoSync, mode, authToken, pathname, handleAnalyzeSync]);
+  }, [settings.liveMode, settings.autoSync, mode, authToken, handleAnalyzeSync]);
 
   const handleSaveLast4 = (digits: Array<{ number: number; color: WingoColor }>) => {
     const now = new Date();
@@ -337,11 +252,6 @@ export default function App() {
 
     playSyncChime(settings.soundEnabled);
     setShowEditModal(false);
-
-    void recordUserActivity(
-      'Input 4 Numbers',
-      `Entered [${digits.map((d) => d.number).join('')}] → ${nextPred.size} ${nextPred.number}`
-    );
   };
 
   const handleSaveSequence = (rawDigits: string) => {
@@ -360,12 +270,6 @@ export default function App() {
 
     playSyncChime(settings.soundEnabled);
     setShowEditModal(false);
-
-    const clean = rawDigits.replace(/\D/g, '').slice(-12);
-    void recordUserActivity(
-      'Sequence Input',
-      `Sequence [${clean}] → ${nextPred.size} ${nextPred.number}`
-    );
   };
 
   const handleResetAll = () => {
@@ -389,40 +293,17 @@ export default function App() {
     return { total: rounds1m.length + rounds30s.length, rate };
   }, [rounds1m, rounds30s]);
 
-  // 1. /admin Route
-  if (isAdminPath(pathname)) {
+  // Fixed Password Gate: no user can access the panel without entering the fixed password
+  if (!authToken) {
     return (
       <div className="relative min-h-screen text-white">
         <CosmicBackground />
-        <AdminPage onBackToApp={() => navigateTo('/')} />
+        <AuthPage onAuthenticated={(token) => setAuthToken(token)} />
       </div>
     );
   }
 
-  // 2. Login / Registration Gate
-  if (!authToken || !authUser) {
-    return (
-      <div className="relative min-h-screen text-white">
-        <CosmicBackground />
-        {bannedBanner && (
-          <div className="relative z-20 mx-auto max-w-md px-4 pt-4">
-            <div className="rounded-xl bg-rose-500/20 border border-rose-500/50 px-4 py-3 text-xs font-semibold text-rose-200 text-center">
-              {bannedBanner}
-            </div>
-          </div>
-        )}
-        <AuthPage
-          onAuthenticated={(token, user) => {
-            setBannedBanner(null);
-            setAuthToken(token);
-            setAuthUser(user);
-          }}
-        />
-      </div>
-    );
-  }
-
-  // 3. Main Authenticated l7Prediction Dashboard (without History)
+  // Main Authenticated l7Prediction User Panel
   return (
     <div className="relative min-h-screen text-white">
       <CosmicBackground />
@@ -483,16 +364,12 @@ export default function App() {
         {activeTab === 'account' && (
           <main>
             <AccountView
-              authUser={authUser}
               settings={settings}
               onUpdateSettings={handleUpdateSettings}
               totalPredictions={sessionStats.total}
               accuracyRate={sessionStats.rate}
               onResetAll={handleResetAll}
-              onLogout={() => {
-                setAuthToken(null);
-                setAuthUser(null);
-              }}
+              onLogout={() => setAuthToken(null)}
             />
           </main>
         )}

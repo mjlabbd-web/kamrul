@@ -1,65 +1,71 @@
-import { FormEvent, useState } from 'react';
-import { Lock, LogIn, User, UserPlus } from 'lucide-react';
-import { AuthUser } from '../types/wingo';
+import { FormEvent, useEffect, useState } from 'react';
+import { Lock, LogIn, ShieldCheck } from 'lucide-react';
 import { BRAND_IMAGE_SRC } from './Header';
 import { OwnerBanner } from './OwnerBanner';
 
 interface AuthPageProps {
-  onAuthenticated: (token: string, user: AuthUser) => void;
+  onAuthenticated: (token: string) => void;
 }
 
 export function AuthPage({ onAuthenticated }: AuthPageProps) {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
-  const [name, setName] = useState('');
+  const [configured, setConfigured] = useState<boolean | null>(null);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((res) => res.json())
+      .then((data: { configured?: boolean }) => {
+        if (!active) return;
+        setConfigured(data.configured ?? true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setConfigured(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    const trimmedName = name.trim();
-    if (trimmedName.length < 2) {
-      setError('Please enter your name (at least 2 characters).');
-      return;
-    }
     if (password.length < 4) {
       setError('Password must be at least 4 characters.');
       return;
     }
-    if (mode === 'register' && password !== confirmPassword) {
+
+    const isSetup = configured === false;
+    if (isSetup && password !== confirmPassword) {
       setError('Password and Confirm Password do not match.');
       return;
     }
 
     setLoading(true);
     try {
-      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-      const body =
-        mode === 'register'
-          ? { name: trimmedName, password, confirmPassword }
-          : { name: trimmedName, password };
+      const endpoint = isSetup ? '/api/auth/setup' : '/api/auth/login';
+      const payload = isSetup ? { password, confirmPassword } : { password };
 
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(payload),
       });
 
-      const data = (await res.json()) as {
-        token?: string;
-        user?: AuthUser;
-        error?: string;
-      };
-
-      if (!res.ok || !data.token || !data.user) {
-        setError(data.error ?? 'Authentication failed. Please try again.');
+      const data = (await res.json()) as { token?: string; error?: string };
+      if (!res.ok || !data.token) {
+        setError(data.error ?? 'Incorrect password.');
         return;
       }
 
-      onAuthenticated(data.token, data.user);
+      setPassword('');
+      setConfirmPassword('');
+      onAuthenticated(data.token);
     } catch {
       setError('Network error. Please check connection and try again.');
     } finally {
@@ -90,65 +96,30 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
       {/* Owner Banner */}
       <OwnerBanner />
 
-      {/* Auth Card */}
+      {/* Fixed Password Login Card */}
       <div className="rounded-2xl bg-[#110c2a]/95 border border-purple-500/30 p-5 shadow-[0_12px_36px_rgba(0,0,0,0.55)]">
-        {/* Segmented Mode Switch */}
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#09061b] border border-purple-500/20 p-1 mb-4">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-              mode === 'register'
-                ? 'bg-gradient-to-r from-[#8b5cf6] to-[#6d28d9] text-white shadow-[0_0_14px_rgba(139,92,246,0.5)]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <UserPlus className="h-4 w-4" />
-            <span>Register</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setError(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-              mode === 'login'
-                ? 'bg-gradient-to-r from-[#8b5cf6] to-[#6d28d9] text-white shadow-[0_0_14px_rgba(139,92,246,0.5)]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <LogIn className="h-4 w-4" />
-            <span>Login</span>
-          </button>
+        <div className="flex items-center gap-2 mb-3">
+          {configured === false ? (
+            <ShieldCheck className="h-5 w-5 text-amber-400 shrink-0" />
+          ) : (
+            <Lock className="h-5 w-5 text-purple-400 shrink-0" />
+          )}
+          <div>
+            <h2 className="font-display text-base font-bold text-white">
+              {configured === false ? 'Set Fixed Login Password' : 'VIP Access Login'}
+            </h2>
+            <p className="text-xs text-slate-300">
+              {configured === false
+                ? 'First-time setup: set the fixed password required to unlock l7Prediction.'
+                : 'Enter the fixed access password to continue.'}
+            </p>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
-            <label htmlFor="auth-name" className="block text-xs font-semibold text-slate-300 mb-1">
-              Name
-            </label>
-            <div className="relative">
-              <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-purple-300" />
-              <input
-                id="auth-name"
-                type="text"
-                autoComplete="username"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Enter your name"
-                className="w-full rounded-xl bg-[#09061b] border border-purple-500/30 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-purple-400 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
             <label
-              htmlFor="auth-password"
+              htmlFor="login-password"
               className="block text-xs font-semibold text-slate-300 mb-1"
             >
               Password
@@ -156,21 +127,21 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
             <div className="relative">
               <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-purple-300" />
               <input
-                id="auth-password"
+                id="login-password"
                 type="password"
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
+                placeholder="Enter access password"
                 className="w-full rounded-xl bg-[#09061b] border border-purple-500/30 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-purple-400 focus:outline-none"
               />
             </div>
           </div>
 
-          {mode === 'register' && (
+          {configured === false && (
             <div>
               <label
-                htmlFor="auth-confirm-password"
+                htmlFor="login-confirm-password"
                 className="block text-xs font-semibold text-slate-300 mb-1"
               >
                 Confirm Password
@@ -178,12 +149,12 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-purple-300" />
                 <input
-                  id="auth-confirm-password"
+                  id="login-confirm-password"
                   type="password"
                   autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm password"
+                  placeholder="Confirm access password"
                   className="w-full rounded-xl bg-[#09061b] border border-purple-500/30 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-purple-400 focus:outline-none"
                 />
               </div>
@@ -201,20 +172,17 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || configured === null}
             className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#9333ea] via-[#7c3aed] to-[#6d28d9] py-3 px-4 text-sm font-bold text-white shadow-[0_0_22px_rgba(139,92,246,0.45)] hover:shadow-[0_0_28px_rgba(168,85,247,0.65)] transition-all cursor-pointer disabled:opacity-70"
           >
-            {mode === 'register' ? (
-              <>
-                <UserPlus className="h-4 w-4" />
-                <span>{loading ? 'Creating Account...' : 'Create Account & Login'}</span>
-              </>
-            ) : (
-              <>
-                <LogIn className="h-4 w-4" />
-                <span>{loading ? 'Signing In...' : 'Login to l7Prediction'}</span>
-              </>
-            )}
+            <LogIn className="h-4 w-4" />
+            <span>
+              {loading
+                ? 'Verifying...'
+                : configured === false
+                  ? 'Save Password & Unlock'
+                  : 'Login'}
+            </span>
           </button>
         </form>
       </div>

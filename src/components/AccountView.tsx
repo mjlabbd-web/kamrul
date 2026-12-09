@@ -1,8 +1,7 @@
 import { Bell, Check, LogOut, RotateCcw, ShieldCheck, Sliders, User } from 'lucide-react';
-import { AuthUser, ColorRuleMode, UserSettings } from '../types/wingo';
+import { ColorRuleMode, UserSettings } from '../types/wingo';
 
 interface AccountViewProps {
-  authUser: AuthUser;
   settings: UserSettings;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   totalPredictions: number;
@@ -12,7 +11,6 @@ interface AccountViewProps {
 }
 
 export function AccountView({
-  authUser,
   settings,
   onUpdateSettings,
   totalPredictions,
@@ -29,11 +27,15 @@ export function AccountView({
             <User className="h-7 w-7 text-white" />
           </div>
           <div className="min-w-0">
-            <div className="font-display text-lg font-bold text-white truncate">
-              {authUser.username}
-            </div>
+            <input
+              type="text"
+              value={settings.playerName}
+              onChange={(e) => onUpdateSettings({ playerName: e.target.value })}
+              aria-label="Player name"
+              className="w-full bg-transparent font-display text-lg font-bold text-white focus:outline-none border-b border-transparent focus:border-purple-400"
+            />
             <div className="text-xs text-purple-300 font-mono-num">
-              ID: {authUser.id} <span aria-hidden="true">·</span> Syncs: {authUser.totalSyncs}
+              ID: {settings.playerId} <span aria-hidden="true">·</span> l7Prediction VIP
             </div>
           </div>
         </div>
@@ -178,7 +180,7 @@ export function AccountView({
           className="flex items-center justify-center gap-2 rounded-2xl bg-rose-500/15 border border-rose-500/35 py-3 px-4 text-sm font-semibold text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
         >
           <LogOut className="h-4 w-4" />
-          <span>Log Out</span>
+          <span>Lock / Log Out</span>
         </button>
       </div>
     </div>

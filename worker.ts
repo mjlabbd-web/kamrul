@@ -1,32 +1,9 @@
-interface StoredUser {
-  id: string;
-  username: string;
-  normalizedUsername: string;
-  passwordHash: string;
-  banned: boolean;
-  createdAt: string;
-  lastActiveAt: string;
-  totalSyncs: number;
-}
-
-interface StoredActivity {
-  id: string;
-  userId: string;
-  username: string;
-  action: string;
-  detail: string;
-  timestamp: string;
-}
-
 interface StoreData {
-  users: StoredUser[];
-  activities: StoredActivity[];
-  adminPasswordHash: string | null;
+  appPasswordHash: string | null;
 }
 
 interface TokenPayload {
-  sub: string;
-  role: 'user' | 'admin';
+  role: 'member';
   exp: number;
 }
 
@@ -42,13 +19,13 @@ interface AssetsLike {
 export interface WorkerEnv {
   ASSETS: AssetsLike;
   L7_STORE?: KVLike;
-  ADMIN_PASSCODE?: string;
+  APP_PASSCODE?: string;
   SESSION_SECRET?: string;
 }
 
-const STORE_KEY = 'l7prediction_store_v1';
+const STORE_KEY = 'l7prediction_pass_v1';
 const globalStoreRef = globalThis as unknown as {
-  __l7Store?: StoreData;
+  __l7PassStore?: StoreData;
   __l7SessionSecret?: string;
 };
 
@@ -146,16 +123,12 @@ async function timingSafeCompareStrings(a: string, b: string): Promise<boolean> 
   return constantTimeEqual(digestA, digestB);
 }
 
-async function signToken(
-  payload: Omit<TokenPayload, 'exp'>,
-  secret: string,
-  ttlSeconds = 60 * 60 * 24 * 7
-): Promise<string> {
-  const fullPayload: TokenPayload = {
-    ...payload,
+async function signToken(secret: string, ttlSeconds = 60 * 60 * 24 * 7): Promise<string> {
+  const payload: TokenPayload = {
+    role: 'member',
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
-  const encoded = toBase64Url(encoder.encode(JSON.stringify(fullPayload)));
+  const encoded = toBase64Url(encoder.encode(JSON.stringify(payload)));
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
@@ -206,58 +179,25 @@ async function readStore(env: WorkerEnv): Promise<StoreData> {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<StoreData>;
         return {
-          users: Array.isArray(parsed.users) ? parsed.users : [],
-          activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-          adminPasswordHash:
-            typeof parsed.adminPasswordHash === 'string' ? parsed.adminPasswordHash : null,
+          appPasswordHash:
+            typeof parsed.appPasswordHash === 'string' ? parsed.appPasswordHash : null,
         };
       }
     } catch {
-      // Fall back to empty store
+      // Ignore KV read error
     }
   }
-  if (!globalStoreRef.__l7Store) {
-    globalStoreRef.__l7Store = { users: [], activities: [], adminPasswordHash: null };
+  if (!globalStoreRef.__l7PassStore) {
+    globalStoreRef.__l7PassStore = { appPasswordHash: null };
   }
-  return globalStoreRef.__l7Store;
+  return globalStoreRef.__l7PassStore;
 }
 
 async function writeStore(env: WorkerEnv, store: StoreData): Promise<void> {
-  globalStoreRef.__l7Store = store;
+  globalStoreRef.__l7PassStore = store;
   if (env.L7_STORE) {
     await env.L7_STORE.put(STORE_KEY, JSON.stringify(store));
   }
-}
-
-function sanitizeUser(u: StoredUser) {
-  return {
-    id: u.id,
-    username: u.username,
-    banned: u.banned,
-    createdAt: u.createdAt,
-    lastActiveAt: u.lastActiveAt,
-    totalSyncs: u.totalSyncs,
-  };
-}
-
-function appendActivity(
-  store: StoreData,
-  userId: string,
-  username: string,
-  action: string,
-  detail: string
-): void {
-  const rand = new Uint8Array(3);
-  crypto.getRandomValues(rand);
-  const entry: StoredActivity = {
-    id: `act-${Date.now()}-${toHex(rand)}`,
-    userId,
-    username,
-    action: action.slice(0, 48),
-    detail: detail.slice(0, 120),
-    timestamp: new Date().toISOString(),
-  };
-  store.activities = [entry, ...store.activities].slice(0, 250);
 }
 
 function json(data: unknown, status = 200): Response {
@@ -278,12 +218,6 @@ async function parseJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-function extractBearer(request: Request): string | null {
-  const header = request.headers.get('authorization');
-  if (!header || !header.startsWith('Bearer ')) return null;
-  return header.slice(7).trim();
-}
-
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -295,16 +229,26 @@ export default {
 
     const secret = getSessionSecret(env);
 
-    // --- User Auth ---
-    if (pathname === '/api/auth/register' && request.method === 'POST') {
-      const body = await parseJson(request);
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
-      const password = typeof body.password === 'string' ? body.password : '';
-      const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+    if (pathname === '/api/auth/status' && request.method === 'GET') {
+      const envPass = env.APP_PASSCODE?.trim();
+      if (envPass) return json({ configured: true });
+      const store = await readStore(env);
+      return json({ configured: Boolean(store.appPasswordHash) });
+    }
 
-      if (name.length < 2 || name.length > 32) {
-        return json({ error: 'Name must be between 2 and 32 characters.' }, 400);
+    if (pathname === '/api/auth/setup' && request.method === 'POST') {
+      const envPass = env.APP_PASSCODE?.trim();
+      if (envPass) {
+        return json({ error: 'Login password is configured via environment.' }, 403);
       }
+      const store = await readStore(env);
+      if (store.appPasswordHash) {
+        return json({ error: 'Login password is already configured.' }, 409);
+      }
+      const body = await parseJson(request);
+      const password = typeof body.password === 'string' ? body.password : '';
+      const confirmPassword =
+        typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
       if (password.length < 4 || password.length > 64) {
         return json({ error: 'Password must be between 4 and 64 characters.' }, 400);
       }
@@ -312,222 +256,42 @@ export default {
         return json({ error: 'Password and Confirm Password do not match.' }, 400);
       }
 
-      const store = await readStore(env);
-      const normalized = name.toLowerCase();
-      if (store.users.some((u) => u.normalizedUsername === normalized)) {
-        return json({ error: 'This name is already registered. Please log in.' }, 409);
-      }
-
-      const rand = new Uint8Array(4);
-      crypto.getRandomValues(rand);
-      const now = new Date().toISOString();
-      const newUser: StoredUser = {
-        id: `USR-${toHex(rand).toUpperCase()}`,
-        username: name,
-        normalizedUsername: normalized,
-        passwordHash: await hashPassword(password),
-        banned: false,
-        createdAt: now,
-        lastActiveAt: now,
-        totalSyncs: 0,
-      };
-
-      store.users.unshift(newUser);
-      appendActivity(store, newUser.id, newUser.username, 'Registered', 'Created new l7Prediction account');
+      store.appPasswordHash = await hashPassword(password);
       await writeStore(env, store);
-
-      const token = await signToken({ sub: newUser.id, role: 'user' }, secret);
-      return json({ token, user: sanitizeUser(newUser) }, 201);
+      return json({ token: await signToken(secret) }, 201);
     }
 
     if (pathname === '/api/auth/login' && request.method === 'POST') {
       const body = await parseJson(request);
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
       const password = typeof body.password === 'string' ? body.password : '';
-      if (!name || !password) {
-        return json({ error: 'Name and password are required.' }, 400);
-      }
+      if (!password) return json({ error: 'Password is required.' }, 400);
 
-      const store = await readStore(env);
-      const user = store.users.find((u) => u.normalizedUsername === name.toLowerCase());
-      if (!user || !(await verifyPassword(password, user.passwordHash))) {
-        return json({ error: 'Invalid name or password.' }, 401);
-      }
-      if (user.banned) {
-        return json(
-          { error: 'Your account has been banned by the administrator.', banned: true },
-          403
-        );
-      }
-
-      user.lastActiveAt = new Date().toISOString();
-      appendActivity(store, user.id, user.username, 'Login', 'Signed into l7Prediction');
-      await writeStore(env, store);
-
-      const token = await signToken({ sub: user.id, role: 'user' }, secret);
-      return json({ token, user: sanitizeUser(user) });
-    }
-
-    if (pathname === '/api/auth/me' && request.method === 'GET') {
-      const token = extractBearer(request);
-      const payload = token ? await verifyToken(token, secret) : null;
-      if (!payload || payload.role !== 'user') {
-        return json({ error: 'Authentication required.' }, 401);
-      }
-      const store = await readStore(env);
-      const user = store.users.find((u) => u.id === payload.sub);
-      if (!user) return json({ error: 'Account not found.' }, 401);
-      if (user.banned) {
-        return json(
-          { error: 'Your account has been banned by the administrator.', banned: true },
-          403
-        );
-      }
-      return json({ user: sanitizeUser(user) });
-    }
-
-    if (pathname === '/api/activity' && request.method === 'POST') {
-      const token = extractBearer(request);
-      const payload = token ? await verifyToken(token, secret) : null;
-      if (!payload || payload.role !== 'user') {
-        return json({ error: 'Authentication required.' }, 401);
-      }
-      const store = await readStore(env);
-      const user = store.users.find((u) => u.id === payload.sub);
-      if (!user) return json({ error: 'Account not found.' }, 401);
-      if (user.banned) {
-        return json(
-          { error: 'Your account has been banned by the administrator.', banned: true },
-          403
-        );
-      }
-
-      const body = await parseJson(request);
-      const action =
-        typeof body.action === 'string' && body.action.trim()
-          ? body.action.trim()
-          : 'Prediction Sync';
-      const detail =
-        typeof body.detail === 'string' ? body.detail.trim() : 'Synced Wingo prediction';
-      const incrementSync = body.incrementSync !== false;
-
-      user.lastActiveAt = new Date().toISOString();
-      if (incrementSync) user.totalSyncs += 1;
-      appendActivity(store, user.id, user.username, action, detail);
-      await writeStore(env, store);
-
-      return json({ ok: true, user: sanitizeUser(user) });
-    }
-
-    // --- Admin API ---
-    if (pathname === '/api/admin/status' && request.method === 'GET') {
-      const envPass = env.ADMIN_PASSCODE?.trim();
-      if (envPass) return json({ configured: true, mode: 'env' });
-      const store = await readStore(env);
-      if (store.adminPasswordHash) return json({ configured: true, mode: 'claimed' });
-      return json({ configured: false, mode: 'unclaimed' });
-    }
-
-    if (pathname === '/api/admin/claim' && request.method === 'POST') {
-      const envPass = env.ADMIN_PASSCODE?.trim();
-      if (envPass) {
-        return json({ error: 'Admin passcode is managed via environment configuration.' }, 403);
-      }
-      const store = await readStore(env);
-      if (store.adminPasswordHash) {
-        return json({ error: 'Admin password has already been configured.' }, 409);
-      }
-      const body = await parseJson(request);
-      const password = typeof body.password === 'string' ? body.password : '';
-      const confirmPassword =
-        typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
-      if (password.length < 4 || password.length > 64) {
-        return json({ error: 'Admin password must be between 4 and 64 characters.' }, 400);
-      }
-      if (password !== confirmPassword) {
-        return json({ error: 'Passwords do not match.' }, 400);
-      }
-
-      store.adminPasswordHash = await hashPassword(password);
-      await writeStore(env, store);
-      const token = await signToken({ sub: 'admin', role: 'admin' }, secret, 60 * 60 * 12);
-      return json({ token }, 201);
-    }
-
-    if (pathname === '/api/admin/login' && request.method === 'POST') {
-      const body = await parseJson(request);
-      const password = typeof body.password === 'string' ? body.password : '';
-      if (!password) return json({ error: 'Admin password is required.' }, 400);
-
-      const envPass = env.ADMIN_PASSCODE?.trim();
+      const envPass = env.APP_PASSCODE?.trim();
       if (envPass) {
         if (!(await timingSafeCompareStrings(password, envPass))) {
-          return json({ error: 'Incorrect admin password.' }, 401);
+          return json({ error: 'Incorrect password.' }, 401);
         }
-        const token = await signToken({ sub: 'admin', role: 'admin' }, secret, 60 * 60 * 12);
-        return json({ token });
+        return json({ token: await signToken(secret) });
       }
 
       const store = await readStore(env);
-      if (!store.adminPasswordHash) {
-        return json({ error: 'Admin password is not configured yet.' }, 400);
+      if (!store.appPasswordHash) {
+        return json({ error: 'Login password is not set yet.' }, 400);
       }
-      if (!(await verifyPassword(password, store.adminPasswordHash))) {
-        return json({ error: 'Incorrect admin password.' }, 401);
+      if (!(await verifyPassword(password, store.appPasswordHash))) {
+        return json({ error: 'Incorrect password.' }, 401);
       }
-      const token = await signToken({ sub: 'admin', role: 'admin' }, secret, 60 * 60 * 12);
-      return json({ token });
+      return json({ token: await signToken(secret) });
     }
 
-    if (pathname === '/api/admin/overview' && request.method === 'GET') {
-      const token = extractBearer(request);
+    if (pathname === '/api/auth/verify' && request.method === 'GET') {
+      const header = request.headers.get('authorization');
+      const token = header && header.startsWith('Bearer ') ? header.slice(7).trim() : null;
       const payload = token ? await verifyToken(token, secret) : null;
-      if (!payload || payload.role !== 'admin') {
-        return json({ error: 'Admin authentication required.' }, 401);
+      if (!payload || payload.role !== 'member') {
+        return json({ error: 'Authentication required.' }, 401);
       }
-
-      const store = await readStore(env);
-      const users = store.users.map(sanitizeUser);
-      const totalUsers = users.length;
-      const bannedUsers = users.filter((u) => u.banned).length;
-      const activeUsers = totalUsers - bannedUsers;
-
-      return json({
-        totalUsers,
-        activeUsers,
-        bannedUsers,
-        users,
-        activities: store.activities,
-      });
-    }
-
-    const banMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/ban$/);
-    if (banMatch && request.method === 'POST') {
-      const token = extractBearer(request);
-      const payload = token ? await verifyToken(token, secret) : null;
-      if (!payload || payload.role !== 'admin') {
-        return json({ error: 'Admin authentication required.' }, 401);
-      }
-
-      const userId = decodeURIComponent(banMatch[1]);
-      const body = await parseJson(request);
-      const banned = Boolean(body.banned);
-
-      const store = await readStore(env);
-      const user = store.users.find((u) => u.id === userId);
-      if (!user) return json({ error: 'User not found.' }, 404);
-
-      user.banned = banned;
-      appendActivity(
-        store,
-        user.id,
-        user.username,
-        banned ? 'Banned' : 'Unbanned',
-        banned ? 'Account banned by Admin' : 'Account unbanned by Admin'
-      );
-      await writeStore(env, store);
-
-      return json({ user: sanitizeUser(user) });
+      return json({ ok: true });
     }
 
     return json({ error: 'Not found.' }, 404);

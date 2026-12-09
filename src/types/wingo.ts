@@ -6,32 +6,6 @@ export type ColorRuleMode = 'standard' | 'parity';
 
 export type MainTab = 'home' | 'analysis' | 'account';
 
-export interface AuthUser {
-  id: string;
-  username: string;
-  banned: boolean;
-  createdAt: string;
-  lastActiveAt: string;
-  totalSyncs: number;
-}
-
-export interface AdminActivity {
-  id: string;
-  userId: string;
-  username: string;
-  action: string;
-  detail: string;
-  timestamp: string;
-}
-
-export interface AdminOverview {
-  totalUsers: number;
-  activeUsers: number;
-  bannedUsers: number;
-  users: AuthUser[];
-  activities: AdminActivity[];
-}
-
 export interface WingoRound {
   id: string;
   period: string;
