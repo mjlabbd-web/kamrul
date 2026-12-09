@@ -1,0 +1,6 @@
+{
+  "name": "l7Prediction",
+  "description": "l7Prediction — Wingo Color Trading & Number Prediction Tool with live 1-Minute and 30-Second round analysis, probability metrics, and 20-round trend tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
